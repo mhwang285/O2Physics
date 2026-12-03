@@ -57,13 +57,6 @@ enum EventSelectionStatus {
 };
 
 struct MonteCarloTrackingQa {
-  Service<o2::ccdb::BasicCCDBManager> ccdb;
-  ctpRateFetcher rateFetcher;
-  Configurable<std::string> irSource{"irSource", "T0VTX", "IR estimator (T0VTX for pp, ZNC hadronic for Pb-Pb)"};
-
-  int cachedRun = -1;
-  float cachedIR = -1.f;
-
   Service<o2::framework::O2DatabasePDG> pdg;
 
   HistogramRegistry registry;
@@ -90,7 +83,6 @@ struct MonteCarloTrackingQa {
   ConfigurableAxis trackIrBinning{"trackIrBinning", {50, 0., 2000.0}, "Track IR axis binning in kHz"};
 
   // Collision configurables
-  Configurable<int> acceptSplitCollisions{"acceptSplitCollisions", 0, "0: only look at mcCollisions that are not split; 1: accept split mcCollisions, 2: accept split mcCollisions but only look at the first reco collision associated with it"};
   ConfigurableAxis nchBinning{"nchBinning", {51, -0.5, 50.5}, "Nch axis binning"};
   ConfigurableAxis collIrBinning{"collIrBinning", {50, 0., 50000.0}, "Collision IR axis binning"};
   Configurable<int> collNchMin{"collNchMin", -1, "minimum Nch for MC collisions; set to negative value to remove this check"};
@@ -182,23 +174,8 @@ struct MonteCarloTrackingQa {
       registry.fill(hist, value, weight);
   }
 
-  float getIR(aod::JBC const& bc)
-  {
-    if (bc.runNumber() < 0) {
-      return -1.f; // dummy BC (e.g. isMCGenOnly productions)
-    }
-    if (bc.runNumber() != cachedRun) {
-      cachedRun = bc.runNumber();
-      cachedIR = rateFetcher.fetch(ccdb.service, bc.timestamp(), cachedRun, irSource) * 0.001; // kHz, same as producer
-    }
-    return cachedIR;
-  }
-
   void init(o2::framework::InitContext&)
   {
-    ccdb->setURL("http://alice-ccdb.cern.ch");
-    ccdb->setCaching(true);
-    ccdb->setLocalObjectValidityChecking();
     eventSelectionBits = jetderiveddatautilities::initialiseEventSelectionBits(eventSelections);
     trackSelection = jetderiveddatautilities::initialiseTrackSelection(trackSelections);
     intRateCurrentCollision = -1.;
@@ -262,20 +239,17 @@ struct MonteCarloTrackingQa {
 
   void processCollisions(aod::JetMcCollision const& mcCollision,
                          soa::SmallGroups<aod::JetCollisionsMCD> const& collisions,
-                         ParticlesFiltered const& particles,
-                         aod::JBCs const&)
+                         ParticlesFiltered const& particles)
   {
     int nch = countNch(particles);
     if (skipMBGapEvents && mcCollision.getSubGeneratorId() == jetderiveddatautilities::JCollisionSubGeneratorId::mbGap)
       return;
     auto status = checkMcCollision(mcCollision, collisions, nch);
     for (int i = 1; i <= status; ++i) {
-      if (doCollisionsWrtIr) {
-        auto ir = getIR(mcCollision.bc_as<aod::JBCs>());
-        registry.fill(HIST("coll_reco_eff"), i, ir, mcCollision.weight());
-      } else {
+      if (doCollisionsWrtIr)
+        registry.fill(HIST("coll_reco_eff"), i, mcCollision.hadronicRate(), mcCollision.weight());
+      else
         registry.fill(HIST("coll_reco_eff"), i, mcCollision.weight());
-      }
     }
   }
   PROCESS_SWITCH(MonteCarloTrackingQa, processCollisions, "Measure collision reconstruction performance", true);
@@ -283,7 +257,6 @@ struct MonteCarloTrackingQa {
   void processTracking(aod::JetMcCollision const& mcCollision,
                        soa::SmallGroups<aod::JetCollisionsMCD> const& collisions,
                        soa::Join<aod::JetTracksMCD, aod::JTrackExtras, aod::JTrackPIs> const& tracks,
-                       //  soa::Join<aod::Tracks, aod::TracksExtra, aod::TracksDCA> const&,
                        soa::Filtered<JetParticlesWithOriginal> const& particles)
   {
     if (skipMBGapEvents && mcCollision.getSubGeneratorId() == jetderiveddatautilities::JCollisionSubGeneratorId::mbGap)
@@ -292,7 +265,7 @@ struct MonteCarloTrackingQa {
     if (checkMcCollision(mcCollision, collisions, nch) != EventSelectionStatus::passAll)
       return;
 
-    intRateCurrentCollision = collisions.begin().hadronicRate();
+    intRateCurrentCollision = mcCollision.hadronicRate();
     for (auto const& particle : particles) {
       if (!isChargedPrimary(particle)) {
         continue;
@@ -333,8 +306,7 @@ struct MonteCarloTrackingQa {
   void processTrackingNew(soa::Filtered<aod::JetMcCollisions>::iterator const& mcCollision,
                           soa::SmallGroups<aod::JetCollisionsMCD> const& collisions,
                           soa::Filtered<aod::JetParticles> const& particles,
-                          soa::Filtered<soa::Join<aod::JetTracksMCD, aod::JTrackExtras>> const& tracks,
-                          aod::JBCs const&)
+                          soa::Filtered<soa::Join<aod::JetTracksMCD, aod::JTrackExtras>> const& tracks)
   {
     int nch = countNch(particles);
     if (checkMcCollision(mcCollision, collisions, nch) != EventSelectionStatus::passAll)
@@ -348,7 +320,7 @@ struct MonteCarloTrackingQa {
         continue;
       }
       hasRecoCollision = true;
-      intRateCurrentCollision = getIR(mcCollision.bc_as<aod::JBCs>());
+      intRateCurrentCollision = mcCollision.hadronicRate();
       break;
     }
 
