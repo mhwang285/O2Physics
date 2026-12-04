@@ -690,6 +690,10 @@ struct TrackEfficiency {
         registry.fill(HIST("hTrackCutsCounts"), 2.5);
 
         auto jMcParticleFromTrack = track.mcParticle_as<JetParticlesWithOriginal>();
+        if (jMcParticleFromTrack.mcCollisionId() != mcCollision.globalIndex()) {
+          // fill a "track from other MC collision" histogram vs particle pt here
+          continue;
+        }
         if (!jMcParticleFromTrack.isPhysicalPrimary()) {
           registry.fill(HIST("h3_track_pt_track_eta_track_phi_associatedtrack_nonprimary"), track.pt(), track.eta(), track.phi());
           registry.fill(HIST("h3_particle_pt_particle_eta_particle_phi_associatedtrack_nonprimary"), jMcParticleFromTrack.pt(), jMcParticleFromTrack.eta(), jMcParticleFromTrack.phi());
@@ -876,6 +880,10 @@ struct TrackEfficiency {
         registry.fill(HIST("hTrackCutsCounts"), 3.5, mcCollision.weight());
 
         auto mcParticle = track.mcParticle_as<JetParticlesWithOriginal>();
+        if (mcParticle.mcCollisionId() != mcCollision.globalIndex()) {
+          // fill a "track from other MC collision" histogram vs particle pt here
+          continue;
+        }
         auto trueTrackMcCollision = mcParticle.mcCollision_as<aod::JetMcCollisions>();
         float trueTrackCollEventWeight = useTrueTrackWeight ? trueTrackMcCollision.weight() : mcCollEventWeight;
 
