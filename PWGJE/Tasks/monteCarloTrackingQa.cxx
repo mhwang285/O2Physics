@@ -206,7 +206,7 @@ struct MonteCarloTrackingQa {
       // }
     }
 
-    if (doprocessTracking) {
+    if (doprocessTrackingNew) {
       if (doCollisionsWrtIr) {
         registry.add("pt_mcp", "Particle #it{p}_{T} spectrum;#it{p}_{T, gen} (GeV/#it{c});IR (kHz)", HistType::kTH2F, {ptAxis, trackIrAxis}, true);
         registry.add("pt_mcp_assoc", "Associated particle #it{p}_{T} spectrum;#it{p}_{T,gen} (GeV/#it{c});IR (kHz)", HistType::kTH2F, {ptAxis, trackIrAxis}, true);
