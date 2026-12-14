@@ -41,7 +41,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <ranges>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace o2;
@@ -165,6 +167,7 @@ struct MonteCarloTrackingQa {
       registry.fill(hist, track.pt(), track.eta(), track.phi(), weight);
     }
   }
+
   template <auto hist>
   void fillTrackingHistograms(float value, float weight)
   {
@@ -172,6 +175,11 @@ struct MonteCarloTrackingQa {
       registry.fill(hist, value, intRateCurrentCollision, weight);
     else
       registry.fill(hist, value, weight);
+  }
+
+  static bool containsId(std::vector<int64_t> const& ids, int64_t id)
+  {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
   }
 
   void init(o2::framework::InitContext&)
@@ -226,6 +234,22 @@ struct MonteCarloTrackingQa {
         // pT resolution histograms
         registry.add("pt_rsn_residual", "#it{p}_{T} resolution (via residual) ;#it{p}_{T,gen} (GeV/#it{c});#frac{#it{p}_{T,gen} - #it{p}_{T,det}}{#it{p}_{T,gen}} (%)", {HistType::kTH2F, {ptAxis, rsnBinning}}, true);
         registry.add("pt_rsn_covmat", "#it{p}_{T} resolution (via cov. matrix);#it{p}_{T,det} (GeV/#it{c});#delta #it{p}_{T} / #it{p}_{T} (%)", {HistType::kTH2F, {ptAxis, rsnBinning}}, true);
+      }
+    }
+
+    if (doprocessTrackingNew2) {
+      const char* ptAxisName = "#it{p}_{T,gen} (GeV/#it{c})";
+      const char* irAxisName = "IR (kHz)";
+      for (const auto& [name, title] : {
+             std::pair<std::string, std::string>{"pt_mcp", "Particle #it{p}_{T} spectrum"},
+             {"pt_mcp_reco", "Associated particle #it{p}_{T} spectrum"},
+             {"pt_mcp_reco_sel", "Associated particle #it{p}_{T} spectrum (collision selected)"},
+             {"pt_mcp_reco_rej", "Associated particle #it{p}_{T} spectrum (collision rejected)"},
+             {"pt_mcp_reco_mig", "Associated particle #it{p}_{T} spectrum (wrong/no collision)"}}) {
+        if (doCollisionsWrtIr)
+          registry.add(name.c_str(), Form("%s;%s;%s", title.c_str(), ptAxisName, irAxisName), HistType::kTH2F, {ptAxis, trackIrAxis}, true);
+        else
+          registry.add(name.c_str(), Form("%s;%s", title.c_str(), ptAxisName), HistType::kTH1F, {ptAxis}, true);
       }
     }
 
@@ -329,7 +353,7 @@ struct MonteCarloTrackingQa {
     // only process particles from MC collisions with at least one accepted reco collision
     // to decouple the event selection efficiency from the tracking efficiency
     for (auto const& particle : particles) {
-      // pT minimum, eta cut, already all applied by Filter
+      // pT minimum and eta cut already all applied by Filter
       if (!isChargedPrimary(particle)) {
         continue;
       }
@@ -349,6 +373,84 @@ struct MonteCarloTrackingQa {
     }
   }
   PROCESS_SWITCH(MonteCarloTrackingQa, processTrackingNew, "Measure tracking performance: efficiency, purity, pT resolution", false);
+
+  void processTrackingNew2(soa::Filtered<aod::JetMcCollisions>::iterator const& mcCollision,
+                           soa::SmallGroups<aod::JetCollisionsMCD> const& collisions,
+                           soa::Filtered<aod::JetParticles> const& particles,
+                           aod::JetTracksMCD const& tracks)
+  {
+    int nch = countNch(particles);
+    if (checkMcCollision(mcCollision, collisions, nch) != EventSelectionStatus::passAll) {
+      return;
+    }
+
+    // reco collisions of this MC collision: all of them, and the subset passing event selection
+    std::vector<int64_t> ownCollisionIds, selectedCollisionIds;
+    for (auto const& collision : collisions) {
+      ownCollisionIds.push_back(collision.globalIndex());
+      if (!jetderiveddatautilities::selectCollision(collision, eventSelectionBits, skipMBGapEvents, applyRCTSelections, rctSelection))
+        continue;
+      if (std::abs(collision.posZ()) > vtxZCut) {
+        continue;
+      }
+      selectedCollisionIds.push_back(collision.globalIndex());
+      intRateCurrentCollision = mcCollision.hadronicRate();
+    }
+    // decouple event selection: only MC collisions with at least one selected reco collision
+    if (selectedCollisionIds.empty()) {
+      return;
+    }
+    const float w = mcCollision.weight();
+    // registry.fill(HIST("assoc/nSelectedCollisions"), selectedCollisionIds.size(), w);
+
+    for (auto const& particle : particles) {
+      // pT minimum and eta cut already applied by Filter
+      if (!isChargedPrimary(particle)) {
+        continue;
+      }
+      fillTrackingHistograms<HIST("pt_mcp")>(particle.pt(), w);
+
+      bool isReco = false, isRecoSelectedColl = false, isRecoRejectedColl = false;
+      for (auto const& track : tracks.sliceBy(tracksPerMcParticle, particle.globalIndex())) {
+        if (!jetderiveddatautilities::selectTrack(track, trackSelection) || track.pt() < trackPtMin || std::abs(track.eta()) > trackEtaRange) {
+          continue;
+        }
+        // loosest check: particle is reconstructed, but no checks on its associated reco collision;
+        // could be associated to any reco collision (not necessarily one associated to this MC collision)
+        // or even be associated to no collision at all (an orphan track)
+        isReco = true;
+
+        if (containsId(selectedCollisionIds, track.collisionId())) {
+          // best case: particle is reconstructed, AND is associated with one of the reco collisions
+          // associated with this MC collision, AND the reco collision passed event selections
+          isRecoSelectedColl = true;
+          // break since this is the best case: we found one "best case" associated track and don't need to check the others
+          break;
+        }
+        if (containsId(ownCollisionIds, track.collisionId())) {
+          // second best case: particle is reconstructed, AND is associated with one of the reco collisions
+          // associated with this MC collision, BUT the reco collision did not pass event selections
+          isRecoRejectedColl = true;
+          // no break yet since a different associated track might have its reco collision pass the event selections
+        }
+      }
+      if (isReco) {
+        // at least one associated tracks passed track selections (its reco collision ignored)
+        fillTrackingHistograms<HIST("pt_mcp_reco")>(particle.pt(), w);
+      }
+      // all exclusive outcomes: isRecoSelectedColl, isRecoRejectedColl, migrated;
+      // to get particles not reconstructed at all, do pt_mcp - pt_mcp_reco
+      if (isRecoSelectedColl) {
+        fillTrackingHistograms<HIST("pt_mcp_reco_sel")>(particle.pt(), w);
+      } else if (isRecoRejectedColl) {
+        fillTrackingHistograms<HIST("pt_mcp_reco_rej")>(particle.pt(), w);
+      } else if (isReco) {
+        // couldn't find a track in any of the reco collisions associated to this MC collision, so it must have migrated
+        fillTrackingHistograms<HIST("pt_mcp_reco_mig")>(particle.pt(), w);
+      }
+    }
+  }
+  PROCESS_SWITCH(MonteCarloTrackingQa, processTrackingNew2, "Tracking efficiency split by vertex association", false);
 
   void processSpectraData(CollisionsMCDFiltered::iterator const& collision,
                           const TracksFiltered& tracks)
