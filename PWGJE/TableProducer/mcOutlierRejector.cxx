@@ -21,6 +21,7 @@
 #include <Framework/AnalysisHelpers.h>
 #include <Framework/AnalysisTask.h>
 #include <Framework/Configurable.h>
+#include <Framework/InitContext.h>
 #include <Framework/runDataProcessing.h>
 
 #include <cstdint>
@@ -37,7 +38,6 @@ using namespace o2::framework::expressions;
 struct McOutlierRejectorTask {
   Produces<aod::JCollisionOutliers> collisionOutliers;
   Produces<aod::JMcCollisionOutliers> mcCollisionOutliers;
-  Preslice<soa::Join<aod::JetMcCollisions, aod::JMcCollisionPIs>> perColParticle = aod::jmccollision::mcCollisionId;
 
   Configurable<bool> checkmcCollisionForCollision{"checkmcCollisionForCollision", true, "additionally reject collision based on mcCollision"};
   Configurable<float> ptHatMax{"ptHatMax", 4.0, "maximum factor of pt hat the leading jet in the event is allowed"};
@@ -47,7 +47,12 @@ struct McOutlierRejectorTask {
   std::vector<bool> collisionFlag;
   std::vector<bool> mcCollisionFlag;
 
-  int trackSelection = jetderiveddatautilities::initialiseTrackSelection(trackSelections);
+  int trackSelection = -1;
+
+  void init(InitContext const&)
+  {
+    trackSelection = jetderiveddatautilities::initialiseTrackSelection(static_cast<std::string>(trackSelections)); // configurables only hold their configured values from init() on
+  }
 
   void processSetupCollisionSelection(aod::JCollisions const& collisions)
   {
@@ -76,10 +81,13 @@ struct McOutlierRejectorTask {
             if (!jetderiveddatautilities::selectTrack(selectionObject, trackSelection)) {
               continue;
             }
+            if (!selectionObject.has_mcParticle()) { // fake tracks have no MC particle to take the origin from
+              continue;
+            }
             auto& mcCollisions = mcCollisionsOpt.value().get();
             auto mcParticle = selectionObject.template mcParticle_as<soa::Join<aod::JetParticles, aod::JMcParticlePIs>>();
-            auto mcCollision = mcCollisions.sliceBy(perColParticle, mcParticle.mcCollisionId());
-            int subGenID = mcCollision.begin().getSubGeneratorId();
+            auto mcCollision = mcCollisions.iteratorAt(mcParticle.mcCollisionId()); // mcCollisionId indexes the derived MC collision table directly
+            int subGenID = mcCollision.getSubGeneratorId();
             int diffCollisionID = mcParticle.mcCollisionId() - mcCollisionId;
             if (diffCollisionID != 0 &&
                 selectionObjectPt > ptHatMax * ptHard) {
@@ -108,6 +116,9 @@ struct McOutlierRejectorTask {
   template <typename T>
   void processSelectionObjects(aod::JetCollisionMCD const& collision, T const& selectionObjects, aod::JetMcCollisions const&)
   {
+    if (!collision.has_mcCollision()) { // no MC collision, so no pT hard to compare to
+      return;
+    }
     auto mcCollision = collision.mcCollision_as<aod::JetMcCollisions>();
     collisionSelection(collision.globalIndex(), 1., selectionObjects, mcCollision.ptHard(), collisionFlag);
   }
@@ -115,6 +126,9 @@ struct McOutlierRejectorTask {
   template <typename T>
   void processSelectionObjectsTracks(aod::JetCollisionMCD const& collision, T const& selectionObjects, soa::Join<aod::JetMcCollisions, aod::JMcCollisionPIs> const& mcCollisions, soa::Join<aod::JetParticles, aod::JMcParticlePIs> const&)
   {
+    if (!collision.has_mcCollision()) { // no MC collision, so no pT hard to compare to
+      return;
+    }
     auto mcCollision = collision.mcCollision_as<soa::Join<aod::JetMcCollisions, aod::JMcCollisionPIs>>();
     collisionSelection(collision.globalIndex(), collision.mcCollisionId(), selectionObjects, mcCollision.ptHard(), collisionFlag, mcCollisions);
   }
