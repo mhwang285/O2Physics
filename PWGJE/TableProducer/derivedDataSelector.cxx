@@ -417,6 +417,10 @@ struct JetDerivedDataSelector {
         }
       } else {
         if constexpr (std::is_same_v<std::decay_t<T>, aod::JTracks>) {
+          if (selectionObject.collisionId() < 0) {
+            // don't allow orphan tracks to proceed (cannot mark collision to be saved anyway, but avoids indexing collisionSplitFlag at -1 later)
+            continue;
+          }
           if (config.performTrackSelection && !(selectionObject.trackSel() & ~((1ULL << jetderiveddatautilities::JTrackSel::trackSign) | (1ULL << jetderiveddatautilities::JTrackSel::notBadMcTrack)))) {
             continue;
           }
